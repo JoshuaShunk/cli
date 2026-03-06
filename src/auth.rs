@@ -24,9 +24,16 @@ use anyhow::Context;
 
 use crate::credential_store;
 
-/// Returns the `quota_project_id` from Application Default Credentials, if present.
-/// This is used to set the `x-goog-user-project` header on API requests.
+/// Returns the quota project for the `x-goog-user-project` header, if present.
+/// Checks `GOOGLE_CLOUD_QUOTA_PROJECT` env var first, then falls back to
+/// `quota_project_id` from Application Default Credentials.
 pub fn get_quota_project() -> Option<String> {
+    if let Ok(project) = std::env::var("GOOGLE_CLOUD_QUOTA_PROJECT") {
+        if !project.is_empty() {
+            return Some(project);
+        }
+    }
+
     let path = std::env::var("GOOGLE_APPLICATION_CREDENTIALS")
         .ok()
         .map(PathBuf::from)
@@ -636,6 +643,43 @@ mod tests {
 
         let _home_guard = EnvVarGuard::set("HOME", tmp.path());
         let _adc_guard = EnvVarGuard::remove("GOOGLE_APPLICATION_CREDENTIALS");
+        let _quota_guard = EnvVarGuard::remove("GOOGLE_CLOUD_QUOTA_PROJECT");
         assert_eq!(get_quota_project(), Some("my-project-123".to_string()));
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn test_get_quota_project_env_var_overrides_adc() {
+        let tmp = tempfile::tempdir().unwrap();
+        let adc_dir = tmp.path().join(".config").join("gcloud");
+        std::fs::create_dir_all(&adc_dir).unwrap();
+        std::fs::write(
+            adc_dir.join("application_default_credentials.json"),
+            r#"{"quota_project_id": "adc-project"}"#,
+        )
+        .unwrap();
+
+        let _home_guard = EnvVarGuard::set("HOME", tmp.path());
+        let _adc_guard = EnvVarGuard::remove("GOOGLE_APPLICATION_CREDENTIALS");
+        let _quota_guard = EnvVarGuard::set("GOOGLE_CLOUD_QUOTA_PROJECT", "env-project");
+        assert_eq!(get_quota_project(), Some("env-project".to_string()));
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn test_get_quota_project_empty_env_var_falls_through() {
+        let tmp = tempfile::tempdir().unwrap();
+        let adc_dir = tmp.path().join(".config").join("gcloud");
+        std::fs::create_dir_all(&adc_dir).unwrap();
+        std::fs::write(
+            adc_dir.join("application_default_credentials.json"),
+            r#"{"quota_project_id": "adc-project"}"#,
+        )
+        .unwrap();
+
+        let _home_guard = EnvVarGuard::set("HOME", tmp.path());
+        let _adc_guard = EnvVarGuard::remove("GOOGLE_APPLICATION_CREDENTIALS");
+        let _quota_guard = EnvVarGuard::set("GOOGLE_CLOUD_QUOTA_PROJECT", "");
+        assert_eq!(get_quota_project(), Some("adc-project".to_string()));
     }
 }
